@@ -1,16 +1,17 @@
-using System.Collections.Generic;
-using System.Linq;
+using System.Reflection;
 using UnityEditor;
 using UnityEditor.Animations;
 using UnityEngine;
 
 namespace Moths.Animations
 {
-    [CustomPreview(typeof(UnityEditor.Animations.AnimatorState))]
+    using State = UnityEditor.Animations.AnimatorState;
+
+    [CustomPreview(typeof(State))]
     public class AnimatorStateObjectPreview : ObjectPreview
     {
         Editor _preview;
-        int _animationClipId;
+        EntityId _animationClipId;
 
         public override void Initialize(Object[] targets)
         {
@@ -18,12 +19,44 @@ namespace Moths.Animations
 
             if (targets.Length > 1 || Application.isPlaying) return;
 
-            AnimationClip clip = GetAnimationClip(base.target as UnityEditor.Animations.AnimatorState);
+            AnimationClip clip = GetAnimationClip(target as State);
             if (clip != null)
             {
-                _preview = Editor.CreateEditor(clip);
-                _animationClipId = clip.GetInstanceID();
+                CreateClipPreview(clip);
             }
+        }
+
+        private void CreateClipPreview(AnimationClip clip)
+        {
+            _preview = Editor.CreateEditor(clip);
+            _animationClipId = clip.GetEntityId();
+            FixPreviewTimeRange(_preview, clip);
+        }
+
+        private static void FixPreviewTimeRange(Editor clipEditor, AnimationClip clip)
+        {
+            if (clipEditor == null || clip == null) return;
+
+            // Access AnimationClipEditor.m_AvatarPreview -> timeControl -> stopTime
+            var avatarPreviewField = clipEditor.GetType().GetField(
+                "m_AvatarPreview",
+                BindingFlags.Instance | BindingFlags.NonPublic
+            );
+            var avatarPreview = avatarPreviewField?.GetValue(clipEditor);
+            if (avatarPreview == null) return;
+
+            var timeControlField = avatarPreview.GetType().GetField(
+                "timeControl",
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic
+            );
+            var timeControl = timeControlField?.GetValue(avatarPreview);
+            if (timeControl == null) return;
+
+            var stopTimeField = timeControl.GetType().GetField(
+                "stopTime",
+                BindingFlags.Instance | BindingFlags.Public
+            );
+            stopTimeField?.SetValue(timeControl, clip.length);
         }
 
         public override void Cleanup()
@@ -34,19 +67,18 @@ namespace Moths.Animations
 
         public override bool HasPreviewGUI()
         {
-            return GetAnimationClip(base.target as UnityEditor.Animations.AnimatorState);
+            return GetAnimationClip(target as State) != null;
         }
 
         public override void OnInteractivePreviewGUI(Rect r, GUIStyle background)
         {
             base.OnInteractivePreviewGUI(r, background);
 
-            var currentClip = GetAnimationClip(base.target as UnityEditor.Animations.AnimatorState);
-            if (currentClip != null && currentClip.GetInstanceID() != _animationClipId)
+            var currentClip = GetAnimationClip(target as State);
+            if (currentClip != null && currentClip.GetEntityId() != _animationClipId)
             {
                 CleanupPreviewEditor();
-                _preview = Editor.CreateEditor(currentClip);
-                _animationClipId = currentClip.GetInstanceID();
+                CreateClipPreview(currentClip);
                 return;
             }
             else if (!currentClip)
@@ -57,11 +89,13 @@ namespace Moths.Animations
 
             if (_preview != null && _preview.HasPreviewGUI())
             {
+                // Ensure stopTime stays synced if Unity resets it on first OnInteractivePreviewGUI init
+                FixPreviewTimeRange(_preview, currentClip);
                 _preview.OnInteractivePreviewGUI(r, background);
             }
         }
 
-        private AnimationClip GetAnimationClip(UnityEditor.Animations.AnimatorState state) => state?.motion as AnimationClip;
+        private AnimationClip GetAnimationClip(State state) => state?.motion as AnimationClip;
 
         private void CleanupPreviewEditor()
         {
@@ -69,7 +103,7 @@ namespace Moths.Animations
             {
                 Object.DestroyImmediate(_preview);
                 _preview = null;
-                _animationClipId = 0;
+                _animationClipId = default;
             }
         }
     }
